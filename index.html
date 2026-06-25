@@ -1,0 +1,201 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Solana Cleaner</title>
+  <script src="https://unpkg.com/@solana/web3.js@latest/lib/index.iife.js"></script>
+  <script src="https://unpkg.com/@solana/spl-token@latest/lib/index.iife.js"></script>
+  <style>
+    body {
+      font-family: system-ui, sans-serif;
+      background: #0f0f0f;
+      color: #fff;
+      display: flex;
+      justify-content: center;
+      align-items: center;
+      min-height: 100vh;
+      margin: 0;
+      padding: 1rem;
+    }
+    .card {
+      background: #1a1a1a;
+      padding: 2rem;
+      border-radius: 1rem;
+      max-width: 400px;
+      width: 100%;
+      text-align: center;
+    }
+    button {
+      background: #7c3aed;
+      color: white;
+      border: none;
+      padding: 0.75rem 1.5rem;
+      border-radius: 0.75rem;
+      font-size: 1rem;
+      font-weight: bold;
+      cursor: pointer;
+      width: 100%;
+      margin-top: 1rem;
+    }
+    button:disabled {
+      background: #3f3f3f;
+      cursor: not-allowed;
+    }
+    .info {
+      background: #2a2a2a;
+      padding: 1rem;
+      border-radius: 0.5rem;
+      margin: 1rem 0;
+      text-align: left;
+    }
+    .error {
+      color: #fca5a5;
+      background: #3b1111;
+      padding: 0.75rem;
+      border-radius: 0.5rem;
+      margin: 1rem 0;
+    }
+    .success {
+      color: #86efac;
+      background: #113b1c;
+      padding: 0.75rem;
+      border-radius: 0.5rem;
+      margin: 1rem 0;
+    }
+    a { color: #7c3aed; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>🧹 Solana Cleaner</h1>
+    <p style="color: #aaa;">Close empty token accounts & reclaim SOL</p>
+
+    <button id="connectBtn">Connect Phantom</button>
+    <div id="status" style="margin-top:1rem;"></div>
+    <button id="scanBtn" style="display:none;">Scan Wallet</button>
+    <div id="results" class="info" style="display:none;"></div>
+    <button id="cleanBtn" style="display:none;" disabled>Clean</button>
+    <div id="message"></div>
+  </div>
+
+  <script>
+    (async function() {
+      // -------------------------------------------
+      // CONFIGURATION: paste your Helius API key here
+      // -------------------------------------------
+      const HELIUS_API_KEY = '55a64f56-9ff2-4447-98b6-6cdb6e25a479';
+
+      const HELIUS_RPC_URL = `https://mainnet.helius-rpc.com/?api-key=${HELIUS_API_KEY}`;
+      const connection = new solanaWeb3.Connection(HELIUS_RPC_URL, 'confirmed');
+
+      const connectBtn = document.getElementById('connectBtn');
+      const statusDiv = document.getElementById('status');
+      const scanBtn = document.getElementById('scanBtn');
+      const resultsDiv = document.getElementById('results');
+      const cleanBtn = document.getElementById('cleanBtn');
+      const messageDiv = document.getElementById('message');
+
+      let walletPublicKey = null;
+      let emptyTokenAccounts = [];
+
+      const getProvider = () => {
+        if ('solana' in window) {
+          const provider = window.solana;
+          if (provider.isPhantom) return provider;
+        }
+        return null;
+      };
+
+      const provider = getProvider();
+
+      connectBtn.addEventListener('click', async () => {
+        if (!provider) {
+          alert('Phantom wallet not found. Open this page in the Phantom in-app browser.');
+          return;
+        }
+        try {
+          const resp = await provider.connect();
+          walletPublicKey = resp.publicKey.toString();
+          statusDiv.innerHTML = `✅ Connected: ${walletPublicKey.slice(0,4)}...${walletPublicKey.slice(-4)}`;
+          connectBtn.style.display = 'none';
+          scanBtn.style.display = 'block';
+        } catch (err) {
+          messageDiv.innerHTML = `<div class="error">Connection failed: ${err.message}</div>`;
+        }
+      });
+
+      scanBtn.addEventListener('click', async () => {
+        scanBtn.disabled = true;
+        scanBtn.textContent = 'Scanning...';
+        messageDiv.innerHTML = '';
+        try {
+          const publicKey = new solanaWeb3.PublicKey(walletPublicKey);
+          const accounts = await connection.getParsedTokenAccountsByOwner(publicKey, {
+            programId: new solanaWeb3.PublicKey('TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA'),
+          });
+          emptyTokenAccounts = accounts.value.filter(acc => {
+            const info = acc.account.data.parsed.info;
+            return info.tokenAmount.uiAmount === 0;
+          });
+
+          const reclaimable = emptyTokenAccounts.length * 0.00203928;
+          resultsDiv.style.display = 'block';
+          resultsDiv.innerHTML = `
+            <strong>Empty token accounts:</strong> ${emptyTokenAccounts.length}<br>
+            <span style="color:#86efac;">Reclaimable: ~${reclaimable.toFixed(5)} SOL</span>
+          `;
+          if (emptyTokenAccounts.length > 0) {
+            cleanBtn.style.display = 'block';
+            cleanBtn.disabled = false;
+            cleanBtn.textContent = `Close ${emptyTokenAccounts.length} accounts`;
+          } else {
+            cleanBtn.style.display = 'none';
+          }
+        } catch (err) {
+          messageDiv.innerHTML = `<div class="error">Scan error: ${err.message}</div>`;
+        } finally {
+          scanBtn.disabled = false;
+          scanBtn.textContent = 'Scan Again';
+        }
+      });
+
+      cleanBtn.addEventListener('click', async () => {
+        cleanBtn.disabled = true;
+        cleanBtn.textContent = 'Cleaning...';
+        messageDiv.innerHTML = '';
+        try {
+          const publicKey = new solanaWeb3.PublicKey(walletPublicKey);
+          const tx = new solanaWeb3.Transaction();
+
+          for (const acc of emptyTokenAccounts) {
+            tx.add(
+              splToken.createCloseAccountInstruction(
+                acc.pubkey,
+                publicKey,
+                publicKey
+              )
+            );
+          }
+
+          const { blockhash } = await connection.getLatestBlockhash();
+          tx.recentBlockhash = blockhash;
+          tx.feePayer = publicKey;
+
+          const signedTx = await provider.signTransaction(tx);
+          const signature = await connection.sendRawTransaction(signedTx.serialize());
+          await connection.confirmTransaction(signature, 'confirmed');
+
+          messageDiv.innerHTML = `<div class="success">Cleaned! <a href="https://explorer.solana.com/tx/${signature}" target="_blank">View transaction</a></div>`;
+
+          scanBtn.click();
+        } catch (err) {
+          messageDiv.innerHTML = `<div class="error">Transaction failed: ${err.message}</div>`;
+          cleanBtn.disabled = false;
+          cleanBtn.textContent = `Close ${emptyTokenAccounts.length} accounts`;
+        }
+      });
+    })();
+  </script>
+</body>
+</html>
